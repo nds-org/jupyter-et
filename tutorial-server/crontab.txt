@@ -1,1 +1,4 @@
 0 0 * * * /usr/local/bin/git-refresh.sh
+30 1 * * * /usr/local/bin/flag_stale_users.py >> /var/log/flag-stale-users.log 2>&1
+0 * * * * /usr/sbin/logrotate -s /var/lib/logrotate/tutorial-server.status /etc/logrotate.d/tutorial-server
+*/15 * * * * /usr/local/bin/check_disk_usage.py >> /var/log/check-disk-usage.log 2>&1

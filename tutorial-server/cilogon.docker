@@ -15,10 +15,20 @@ RUN pip3 install oauthenticator==15.1.0 tornado python-oauth2 jupyterhub-dummyau
 RUN curl -fsSL https://deb.nodesource.com/setup_lts.x | bash -
 RUN apt-get install -y nodejs
 RUN apt-get update && \
-    apt-get -y --fix-missing install gnupg policycoreutils cron nodejs && \
+    apt-get -y --fix-missing install gnupg policycoreutils cron nodejs logrotate && \
     apt-get purge
 
 RUN npm install -g configurable-http-proxy
+
+RUN pip3 install telegram-send==0.37
+
+# Low-privilege account the account-cleanup/monitoring cron jobs use to
+# send Telegram alerts (via `su -s /bin/sh - notify -c "telegram-send ..."`
+# from the root-run cron jobs). Its home dir lives under /home so
+# ~/.config/telegram-send.conf survives container recreates; see the
+# `mkdir -p /home/notify` self-heal in startup.sh for why -m alone isn't
+# enough once the /home volume already has content.
+RUN useradd -r -m -d /home/notify -s /usr/sbin/nologin notify
 
 COPY git-refresh.sh /usr/local/bin/
 RUN chmod 755 /usr/local/bin/git-refresh.sh
@@ -31,6 +41,13 @@ RUN chmod 711 /jup-config.py
 
 COPY make_users.py /usr/local/bin/
 RUN chmod 755 /usr/local/bin/make_users.py
+
+COPY flag_stale_users.py check_disk_usage.py delete_flagged_users.py /usr/local/bin/
+RUN chmod 755 /usr/local/bin/flag_stale_users.py /usr/local/bin/check_disk_usage.py /usr/local/bin/delete_flagged_users.py
+
+COPY tutorial-server.logrotate /etc/logrotate.d/tutorial-server
+RUN chmod 644 /etc/logrotate.d/tutorial-server
+
 ENV LANG en_US.UTF-8
 
 # Hide the API token
