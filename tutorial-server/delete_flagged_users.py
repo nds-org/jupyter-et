@@ -15,6 +15,11 @@
 # This cannot touch the external tutorials-whitelist.txt (that's
 # maintained outside this server), so it prints the whitelist hash for the
 # deleted user's email for manual removal there.
+#
+# --dry-run prints which account would be deleted (and its whitelist hash,
+# same as a real run would) without touching anything -- no userdel, no
+# rmtree, no edits to pending_deletion.txt/name_map.txt/user_registry.txt.
+import argparse
 import base64
 import hashlib
 import os
@@ -61,6 +66,14 @@ def delete_account(username):
 
 
 def main():
+    parser = argparse.ArgumentParser()
+    parser.add_argument(
+        "--dry-run",
+        action="store_true",
+        help="Show which account would be deleted without deleting it",
+    )
+    args = parser.parse_args()
+
     if not os.path.exists(PENDING):
         print("Nothing pending")
         return
@@ -79,25 +92,33 @@ def main():
         return
     username, email, last_login_iso = parts
 
-    try:
-        delete_account(username)
-        strip_username(NAME_MAP, username)
-        strip_username(REGISTRY, username)
-        print(f"Deleted {username} ({email or 'no email on file'})")
-    except Exception as e:
-        print(f"FAILED to delete {username}: {e}")
-        return
+    if args.dry_run:
+        print(
+            f"Would delete {username} ({email or 'no email on file'}), "
+            f"last activity {last_login_iso}"
+        )
+        print(f"{len(rest)} other account(s) would remain pending")
+    else:
+        try:
+            delete_account(username)
+            strip_username(NAME_MAP, username)
+            strip_username(REGISTRY, username)
+            print(f"Deleted {username} ({email or 'no email on file'})")
+        except Exception as e:
+            print(f"FAILED to delete {username}: {e}")
+            return
 
-    with open(PENDING, "w") as fd:
-        for remaining_line in rest:
-            fd.write(remaining_line + "\n")
-    os.chmod(PENDING, 0o0600)
-    print(f"{len(rest)} account(s) still pending")
+        with open(PENDING, "w") as fd:
+            for remaining_line in rest:
+                fd.write(remaining_line + "\n")
+        os.chmod(PENDING, 0o0600)
+        print(f"{len(rest)} account(s) still pending")
 
     if email:
         print(
-            f"\nRemove this hash from tutorials-whitelist.txt: "
-            f"{codeme(email)}  # {username} <{email}>"
+            f"\n{'Would remove' if args.dry_run else 'Remove'} this hash "
+            f"from tutorials-whitelist.txt: {codeme(email)}  # {username} "
+            f"<{email}>"
         )
     else:
         print(
