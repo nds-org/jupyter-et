@@ -5,11 +5,16 @@
 #
 # Run manually, e.g.:
 #   docker exec et-juphub /usr/local/bin/delete_flagged_users.py
-# to actually remove the accounts flag_stale_users.py flagged. Deletes the
-# Linux user + home directory, and strips the user from name_map.txt and
-# user_registry.txt. This cannot touch the external tutorials-whitelist.txt
-# (that's maintained outside this server), so it prints the whitelist hash
-# for each deleted user's email for manual removal there.
+# to actually remove an account flag_stale_users.py flagged. Processes
+# exactly one entry per invocation -- the most-stale, i.e. the first line
+# in pending_deletion.txt, which flag_stale_users.py already writes in
+# most-stale-first order -- so run it repeatedly to work through the
+# backlog at whatever pace you're comfortable with, rather than deleting
+# everything currently pending in one shot. Deletes the Linux user + home
+# directory, and strips the user from name_map.txt and user_registry.txt.
+# This cannot touch the external tutorials-whitelist.txt (that's
+# maintained outside this server), so it prints the whitelist hash for the
+# deleted user's email for manual removal there.
 import base64
 import hashlib
 import os
@@ -63,39 +68,42 @@ def main():
     with open(PENDING) as fd:
         lines = [l.strip() for l in fd if l.strip()]
 
-    remaining = []
-    report = []
-    for line in lines:
-        parts = line.split(":", 2)
-        if len(parts) != 3:
-            print(f"Skipping malformed line: {line}")
-            continue
-        username, email, last_login_iso = parts
-        try:
-            delete_account(username)
-            strip_username(NAME_MAP, username)
-            strip_username(REGISTRY, username)
-            report.append((username, email, codeme(email) if email else None))
-            print(f"Deleted {username} ({email or 'no email on file'})")
-        except Exception as e:
-            print(f"FAILED to delete {username}: {e}")
-            remaining.append(line)
+    if not lines:
+        print("Nothing pending")
+        return
+
+    line, rest = lines[0], lines[1:]
+    parts = line.split(":", 2)
+    if len(parts) != 3:
+        print(f"Skipping malformed line, leaving it in place: {line}")
+        return
+    username, email, last_login_iso = parts
+
+    try:
+        delete_account(username)
+        strip_username(NAME_MAP, username)
+        strip_username(REGISTRY, username)
+        print(f"Deleted {username} ({email or 'no email on file'})")
+    except Exception as e:
+        print(f"FAILED to delete {username}: {e}")
+        return
 
     with open(PENDING, "w") as fd:
-        for line in remaining:
-            fd.write(line + "\n")
+        for remaining_line in rest:
+            fd.write(remaining_line + "\n")
     os.chmod(PENDING, 0o0600)
+    print(f"{len(rest)} account(s) still pending")
 
-    if report:
-        print("\nRemove these hashes from tutorials-whitelist.txt:")
-        for username, email, h in report:
-            if h:
-                print(f"{h}  # {username} <{email}>")
-            else:
-                print(
-                    f"(no email on file, can't compute hash)  # {username} "
-                    "-- check tutorials-whitelist.txt manually if needed"
-                )
+    if email:
+        print(
+            f"\nRemove this hash from tutorials-whitelist.txt: "
+            f"{codeme(email)}  # {username} <{email}>"
+        )
+    else:
+        print(
+            "\n(no email on file, can't compute a whitelist hash -- check "
+            "tutorials-whitelist.txt manually if needed)"
+        )
 
 
 if __name__ == "__main__":
