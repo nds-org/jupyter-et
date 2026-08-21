@@ -11,11 +11,15 @@
 #
 # Also flags a second, riskier category: home directories that predate
 # user_registry.txt entirely (so we have no successful-login history for
-# them). We still try to recover an email for these from bad-login.txt --
-# jup-config.py logs the email of every *rejected* CILogon attempt there,
-# keyed by the same normalize_username() value used for the home dir, so a
-# legacy account with a since-removed/never-added whitelist entry often
-# still has a real email on record from someone trying to log back in.
+# them). We still try to recover an email for these, in order:
+#   1. bad-login.txt -- jup-config.py logs the email of every *rejected*
+#      CILogon attempt there, keyed by the same normalize_username() value
+#      used for the home dir.
+#   2. name_map.txt -- username -> the raw OAuth "name" normalize_username
+#      was first called with, which is often (but not always -- it can
+#      also be an ORCID URL or an opaque numeric CILogon id) the email
+#      itself, from whenever this username was first assigned, accepted or
+#      not. Only used when it actually looks like an email address.
 # Only truly never-seen accounts fall back to an empty email field, for
 # which delete_flagged_users.py can't produce a whitelist hash.
 #
@@ -37,6 +41,7 @@ REGISTRY = "/home/user_registry.txt"
 EXEMPT = "/home/cleanup_exempt.txt"
 PENDING = "/home/pending_deletion.txt"
 BAD_LOGIN = "/home/bad-login.txt"
+NAME_MAP = "/home/name_map.txt"
 HOME_DIR = "/home"
 STALE_DAYS = int(os.environ.get("STALE_DAYS", "90"))
 LEGACY_STALE_DAYS = int(os.environ.get("LEGACY_STALE_DAYS", "365"))
@@ -94,6 +99,29 @@ def read_bad_login_emails():
     return emails
 
 
+# name_map.txt lines are "username:full", written by normalize_username()
+# in jup-config.py -- `full` is whatever raw "name" the OAuth provider
+# handed back the first time this username was assigned, which is often
+# an email but can just as easily be an ORCID URL (http://orcid.org/...)
+# or an opaque numeric CILogon id (user0000000...), so it's only trusted
+# here when it actually looks like an email address.
+NAME_MAP_LINE_RE = re.compile(r"^(\w+):(.*)$")
+EMAIL_RE = re.compile(r"^[^\s@:]+@[^\s@:]+\.[^\s@:]+$")
+
+
+def read_name_map_emails():
+    emails = {}
+    if os.path.exists(NAME_MAP):
+        with open(NAME_MAP, errors="replace") as fd:
+            for line in fd:
+                m = NAME_MAP_LINE_RE.match(line.rstrip("\n"))
+                if m:
+                    username, full = m.groups()
+                    if EMAIL_RE.match(full):
+                        emails[username] = full
+    return emails
+
+
 def is_user_home(name):
     path = os.path.join(HOME_DIR, name)
     return os.path.isdir(path) and os.path.exists(os.path.join(path, ".bashrc"))
@@ -144,6 +172,7 @@ def find_legacy_stale_users(registry, exempt):
     )
     threshold_ts = threshold.timestamp()
     bad_login_emails = read_bad_login_emails()
+    name_map_emails = read_name_map_emails()
     candidates = []
     try:
         names = os.listdir(HOME_DIR)
@@ -162,7 +191,7 @@ def find_legacy_stale_users(registry, exempt):
             continue
         if is_stale:
             last_activity = datetime.datetime.utcfromtimestamp(latest)
-            email = bad_login_emails.get(name, "")
+            email = bad_login_emails.get(name) or name_map_emails.get(name, "")
             candidates.append((name, email, last_activity.isoformat(), "legacy"))
     return candidates
 
@@ -232,16 +261,18 @@ def main():
     # not a diff. It's capped at MAX_PENDING, so it can never grow into a
     # spammy wall of text even after a long gap with nobody running
     # delete_flagged_users.py. Word legacy entries carefully: an email
-    # recovered there came from a *rejected* login attempt (logged in
-    # bad-login.txt), not a successful one, so it must not be described as
-    # a "last login".
+    # recovered for one came from bad-login.txt (a rejected attempt) or
+    # name_map.txt (the raw identifier from whenever this username was
+    # first assigned, accepted or not) -- either way we don't actually know
+    # whether it was ever a *successful* login, so it must not be described
+    # as a "last login".
     def describe(u, e, t, kind):
         if kind == "registry":
             return f"{u} ({e}) last login {t}"
         if e:
             return (
-                f"{u} (no successful login on record, but {e} tried and "
-                f"was rejected; files untouched since {t})"
+                f"{u} (no successful login on record; {e} on file from a "
+                f"past CILogon attempt; files untouched since {t})"
             )
         return f"{u} (no login record, files untouched since {t})"
 
